@@ -1,0 +1,77 @@
+name: Mockatoo OIDC sign-in
+
+on:
+  pull_request:
+    branches: ['main']
+  workflow_dispatch:
+
+jobs:
+  mockatoo_oidc_sign_in:
+    name: Mockatoo OIDC sign-in
+    timeout-minutes: 40
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Copy env
+        run: cp .env.example .env
+
+      - uses: ./.github/actions/node-install
+
+      - name: Configure Mockatoo OIDC
+        run: |
+          cat >> .env <<'EOF'
+          NEXT_PRIVATE_OIDC_WELL_KNOWN=https://app.mockatoo.globalunderdog.com/google/.well-known/openid-configuration
+          NEXT_PRIVATE_OIDC_CLIENT_ID=mockatoo
+          NEXT_PRIVATE_OIDC_CLIENT_SECRET=mockatoo-secret
+          NEXT_PRIVATE_OIDC_PROVIDER_LABEL=Mockatoo
+          NEXT_PRIVATE_OIDC_PROMPT=select_account
+          EOF
+
+      - name: Build app
+        run: npm run build -w @documenso/remix
+
+      - name: Start Services
+        run: npm run dx:up
+
+      - uses: ./.github/actions/playwright-install
+
+      - name: Create the database
+        run: npm run prisma:migrate-dev
+
+      - name: Seed the database
+        run: npm run prisma:seed
+
+      - name: Check Mockatoo test credentials
+        env:
+          MOCKATOO_TEST_EMAIL: ${{ secrets.MOCKATOO_TEST_EMAIL }}
+          MOCKATOO_TEST_PASSWORD: ${{ secrets.MOCKATOO_TEST_PASSWORD }}
+        run: |
+          if [ -z "$MOCKATOO_TEST_EMAIL" ] || [ -z "$MOCKATOO_TEST_PASSWORD" ]; then
+            echo "::notice::MOCKATOO_TEST_EMAIL/MOCKATOO_TEST_PASSWORD not set; the full sign-in tests will skip."
+          fi
+
+      - name: Run Playwright tests
+        run: npm run test:e2e -w @documenso/app-tests
+        env:
+          E2E_TEST_PATH: e2e/user/oidc-sign-in.spec.ts
+          E2E_PLAYWRIGHT_ARGS: --project=ui
+          MOCKATOO_TEST_EMAIL: ${{ secrets.MOCKATOO_TEST_EMAIL }}
+          MOCKATOO_TEST_PASSWORD: ${{ secrets.MOCKATOO_TEST_PASSWORD }}
+          # Needed since we use next start which will set the NODE_ENV to production
+          NEXT_PRIVATE_SIGNING_LOCAL_FILE_PATH: './example/cert.p12'
+          DANGEROUS_BYPASS_RATE_LIMITS: 'true'
+          # The external 2FA tests deliver webhooks to a receiver on the loopback address.
+          NEXT_PRIVATE_WEBHOOK_SSRF_BYPASS_HOSTS: '127.0.0.1'
+          NEXT_PRIVATE_OIDC_WELL_KNOWN: https://app.mockatoo.globalunderdog.com/google/.well-known/openid-configuration
+          NEXT_PRIVATE_OIDC_CLIENT_ID: mockatoo
+          NEXT_PRIVATE_OIDC_CLIENT_SECRET: mockatoo-secret
+          NEXT_PRIVATE_OIDC_PROVIDER_LABEL: Mockatoo
+          NEXT_PRIVATE_OIDC_PROMPT: select_account
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mockatoo-oidc-test-results
+          path: 'packages/app-tests/**/test-results/*'
+          retention-days: 7
